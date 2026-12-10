@@ -9,23 +9,41 @@ let cachedRemoteVersionAt = 0;
 let cachedRemoteVersionFailureAt = 0;
 let remoteVersionPromise = null;
 
-export async function getRemoteVersion() {
+const REMOTE_VERSION_COLD_WAIT_MS = 600;
+
+function refreshRemoteVersion() {
+  if (remoteVersionPromise) return remoteVersionPromise;
+  remoteVersionPromise = fetchRemoteVersion(Date.now()).finally(() => {
+    remoteVersionPromise = null;
+  });
+  return remoteVersionPromise;
+}
+
+// Stale-while-revalidate: a config response must never wait on GitHub.
+// With any cached value we return it immediately and refresh in the
+// background; on a cold isolate we wait at most REMOTE_VERSION_COLD_WAIT_MS
+// and let the refresh finish via ctx.waitUntil when available.
+export async function getRemoteVersion(ctx) {
   const now = Date.now();
   if (cachedRemoteVersion && now - cachedRemoteVersionAt < REMOTE_VERSION_TTL) {
     return cachedRemoteVersion;
   }
-  if (cachedRemoteVersionFailureAt && now - cachedRemoteVersionFailureAt < REMOTE_VERSION_FAILURE_TTL) {
+  if (cachedRemoteVersion) {
+    if (now - cachedRemoteVersionFailureAt >= REMOTE_VERSION_FAILURE_TTL) {
+      const refresh = refreshRemoteVersion();
+      if (ctx?.waitUntil) ctx.waitUntil(refresh);
+    }
     return cachedRemoteVersion;
   }
-  if (remoteVersionPromise) {
-    return remoteVersionPromise;
+  if (cachedRemoteVersionFailureAt && now - cachedRemoteVersionFailureAt < REMOTE_VERSION_FAILURE_TTL) {
+    return null;
   }
-
-  remoteVersionPromise = fetchRemoteVersion(now).finally(() => {
-    remoteVersionPromise = null;
-  });
-
-  return remoteVersionPromise;
+  const refresh = refreshRemoteVersion();
+  if (ctx?.waitUntil) ctx.waitUntil(refresh);
+  return Promise.race([
+    refresh,
+    new Promise((resolve) => setTimeout(() => resolve(cachedRemoteVersion), REMOTE_VERSION_COLD_WAIT_MS))
+  ]);
 }
 
 async function fetchRemoteVersion(now) {

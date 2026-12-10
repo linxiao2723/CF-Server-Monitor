@@ -231,3 +231,35 @@ test('getLatestMetricsForAllServers falls back to per-server queries when the ba
   assert.equal(result.get('1').cpu, 42);
   clearAllCaches();
 });
+
+test('getLatestMetricsForAllServers accepts an in-flight server list promise', async () => {
+  clearAllCaches();
+  const servers = [{ id: '1', history_partition_id: 1, timestamp: 0 }];
+  let listQueries = 0;
+  const fakeDb = {
+    prepare(sql) {
+      if (sql.includes('FROM servers')) {
+        listQueries++;
+        return { all: async () => ({ results: servers }) };
+      }
+      if (sql.includes('FROM metrics_history')) {
+        return {
+          bind: () => ({
+            first: async () => ({ id: 1, server_id: '1', timestamp: 999, cpu: 42 })
+          })
+        };
+      }
+      return { all: async () => ({ results: [] }) };
+    },
+    batch: async (statements) => statements.map(() => ({
+      results: [{ id: 1, server_id: '1', timestamp: 999, cpu: 42 }]
+    }))
+  };
+
+  const result = await getLatestMetricsForAllServers(fakeDb, Promise.resolve(servers));
+
+  assert.equal(result.size, 1);
+  assert.equal(result.get('1').cpu, 42);
+  assert.equal(listQueries, 0, 'the handed-over list promise replaces the internal list query');
+  clearAllCaches();
+});

@@ -14,6 +14,7 @@ import { AppError, createSuccessResponse, createUnauthorizedResponse, createBadR
 import { verifyTurnstileToken } from './utils/common.js';
 import { getCorsAllowedOrigins, createOptionsResponse, applyCors } from './utils/cors.js';
 import { getRemoteVersion } from './utils/version.js';
+import { readDb } from './utils/read-db.js';
 import {
   HISTORY_ALL_QUERY_COLUMNS
 } from './utils/historyFields.js';
@@ -124,7 +125,8 @@ async function fetchHistoryData(env, request, id, hours, columns, sys = null) {
     return createUnauthorizedResponse();
   }
   
-  const server = await getServerDetail(env.DB, id, canViewPrivate);
+  const db = readDb(env);
+  const server = await getServerDetail(db, id, canViewPrivate);
   if (!server) return createNotFoundResponse();
   
   // 最多查询7天数据
@@ -145,7 +147,7 @@ async function fetchHistoryData(env, request, id, hours, columns, sys = null) {
   let data;
   try {
     data = await getMetricsHistory(
-      env.DB,
+      db,
       id,
       clampedHours,
       columns,
@@ -296,25 +298,31 @@ export default {
         }
       }},
       { method: 'GET', path: '/api/config', handler: async () => {
-        await ensureSiteSettings();
-        const appearanceOptions = await loadAppearanceOptions(env.DB);
+        // Site + appearance settings load in parallel inside loadSettings;
+        // sys carries both field sets afterwards.
+        await ensureFullSettings();
+        const appearanceOptions = sys;
         const turnstileEnabled = sys.turnstile_enabled === 'true';
         const turnstileLoginEnabled = sys.turnstile_login_enabled === 'true';
         let verified = false;
         let turnstileVerified = null;
 
-        if (turnstileEnabled) {
-          verified = await isTurnstileVerified(request, env, sys);
-          if (setTurnstileVerified) {
-            verified = true;
-            const expires = Math.floor(Date.now() / 1000) + 3600;
-            const cookieData = { expires, verified: true, timestamp: Date.now() };
-            turnstileVerified = await encryptTurnstileData(cookieData, env, sys);
-          }
+        // Turnstile verification and auth are independent once settings
+        // are loaded; run them concurrently instead of serially.
+        const [turnstileVerifiedResult, isLoggedIn] = await Promise.all([
+          turnstileEnabled ? isTurnstileVerified(request, env, sys) : Promise.resolve(false),
+          checkAuth(request, env, sys)
+        ]);
+        verified = turnstileVerifiedResult;
+
+        if (turnstileEnabled && setTurnstileVerified) {
+          verified = true;
+          const expires = Math.floor(Date.now() / 1000) + 3600;
+          const cookieData = { expires, verified: true, timestamp: Date.now() };
+          turnstileVerified = await encryptTurnstileData(cookieData, env, sys);
         }
 
-        const isLoggedIn = await checkAuth(request, env, sys);
-        const remoteVersion = isLoggedIn ? await getRemoteVersion() : null;
+        const remoteVersion = isLoggedIn ? await getRemoteVersion(ctx) : null;
 
         return createSuccessResponse({
           version: CURRENT_VERSION,

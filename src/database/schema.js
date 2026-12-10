@@ -722,7 +722,7 @@ const LATEST_QUERY_CHUNK_SIZE = 30;
  * 每批最多 LATEST_QUERY_CHUNK_SIZE 台，通过 db.batch() 合并成一次 D1 往返，
  * 避免逐台 N 次查询与 N 次往返。单台 history 范围异常只跳过该台，与 getLatestMetrics 行为一致。
  */
-export async function getLatestMetricsForAllServers(db) {
+export async function getLatestMetricsForAllServers(db, serversOrPromise = null) {
   const now = Date.now();
   const cacheInfo = getLatestMetricsCache();
   if (cacheInfo.cache && now - cacheInfo.time < cacheInfo.ttl) {
@@ -731,7 +731,9 @@ export async function getLatestMetricsForAllServers(db) {
 
   const result = new Map();
   try {
-    const servers = await getAllServers(db);
+    // Callers that already fetch the server list in parallel can hand the
+    // promise over so the list query is not duplicated on a cold cache.
+    const servers = await (serversOrPromise ?? getAllServers(db));
     if (servers.length === 0) {
       setLatestMetricsCache(result);
       return result;
