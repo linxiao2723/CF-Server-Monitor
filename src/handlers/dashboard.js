@@ -1,6 +1,7 @@
 import { checkAuth, hasAppPasswordAccess, simpleAuthResponse } from '../middleware/auth.js';
 import { getDashboardLatencyHistory, getLatestMetrics, getLatestMetricsForAllServers } from '../database/schema.js';
 import { getAllServers, getServerDetail } from '../utils/cache.js';
+import { readDb } from '../utils/read-db.js';
 import { mergeMetricsIntoServer, coerceNumericMetricFields } from '../utils/metrics.js';
 import { normalizeLongHistoryPoints } from '../utils/settings.js';
 import { createSuccessResponse, createBadRequestResponse, createNotFoundResponse } from '../utils/errors.js';
@@ -193,11 +194,12 @@ export async function handleServerAPI(request, env, sys) {
   
   if (!id) return createBadRequestResponse('Missing ID');
   
-  const server = await getServerDetail(env.DB, id, canViewPrivate);
+  const db = readDb(env);
+  const server = await getServerDetail(db, id, canViewPrivate);
   if (!server) return createNotFoundResponse('Server not found');
-  
+
   const [latestMetrics, realtimeState] = await Promise.all([
-    getLatestMetrics(env.DB, id, server),
+    getLatestMetrics(db, id, server),
     getRealtimeStateForServers(env, [id])
   ]);
   mergeMetricsIntoServer(server, latestMetrics);
@@ -218,15 +220,21 @@ export async function handleServersAPI(request, env, sys) {
   }
   markFrontendRealtimeActive();
   
-  const results = (await getAllServers(env.DB, canViewPrivate)).map(withoutPrivateServerFields);
+  const db = readDb(env);
+  // Start the server list and the latest-metrics scan together; the
+  // metrics helper reuses the in-flight list promise instead of issuing
+  // its own list query on a cold cache.
+  const serversPromise = getAllServers(db, canViewPrivate);
+  const latestMetricsPromise = getLatestMetricsForAllServers(db, serversPromise);
+  const results = (await serversPromise).map(withoutPrivateServerFields);
   const shouldIncludeLatencyHistory = sys.show_three_net_details === 'true';
-  
+
   const serverIds = results.map(server => server.id).filter(Boolean);
   const [latestMetricsMap, realtimeState, latencyHistory] = await Promise.all([
-    getLatestMetricsForAllServers(env.DB),
+    latestMetricsPromise,
     getRealtimeStateForServers(env, serverIds),
     shouldIncludeLatencyHistory
-      ? getDashboardLatencyHistory(env.DB, results)
+      ? getDashboardLatencyHistory(db, results)
       : Promise.resolve(new Map())
   ]);
   attachLatencyHistoryToServers(results, latencyHistory);
